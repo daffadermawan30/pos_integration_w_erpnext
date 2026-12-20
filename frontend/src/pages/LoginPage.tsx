@@ -1,11 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
-import { Lock, Mail, ShieldCheck, ShoppingBag } from "lucide-react";
+import { Lock, Mail, ShieldCheck, ShoppingBag, Store } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api } from "../lib/api";
 import { saveAuthSession } from "../lib/auth";
+import { useStoreSettings } from "../lib/hooks";
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const store = useStoreSettings();
   const [email, setEmail] = useState("sales@pos.local");
   const [password, setPassword] = useState("sales123");
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +20,7 @@ export function LoginPage() {
     try {
       const res = await api.login(email, password);
       saveAuthSession(res.access_token, res.user);
-      navigate({ to: "/pos" });
+      navigate({ to: res.user.role === "sys_admin" ? "/transactions" : "/pos" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login gagal.");
     } finally {
@@ -27,49 +29,64 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden">
-        <div className="bg-slate-900 text-white p-6">
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-medium mb-3">
-            Mini ERP • ERPNext Integrated
+    <div className="min-h-screen bg-background flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-lg bg-surface-lowest border border-outline-variant shadow-lg overflow-hidden">
+        {/* Brand Header */}
+        <div className="bg-primary text-on-primary p-6 flex flex-col gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-md bg-white/15 flex items-center justify-center">
+              <Store className="h-6 w-6 text-on-primary" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold leading-tight">{store.storeName}</h1>
+              <p className="text-xs font-medium text-white/80">
+                Terminal Kasir &amp; Admin ERPNext POS
+              </p>
+            </div>
           </div>
-          <h1 className="text-xl font-bold">POS Retail + AI Restock</h1>
-          <p className="text-slate-400 text-xs mt-1">
-            Masuk dengan akun Sales Officer (Kasir) atau Sys Admin (Kepala Toko)
+          <p className="text-xs text-white/85 leading-relaxed">
+            Masuk menggunakan akun <strong>Sales Officer (Kasir)</strong> atau{" "}
+            <strong>Sys Admin (Kepala Toko)</strong> untuk mulai bertransaksi.
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+            <div className="p-3 rounded-md bg-error-container text-on-error-container text-xs font-medium">
               {error}
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="login-email" className="text-xs font-semibold text-on-surface">
+              Email Akun
+            </label>
             <div className="relative">
-              <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+              <Mail className="h-4 w-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
+                id="login-email"
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-md bg-surface-low border border-outline-variant text-on-surface focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="login-password" className="text-xs font-semibold text-on-surface">
+              Kata Sandi
+            </label>
             <div className="relative">
-              <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+              <Lock className="h-4 w-4 text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
+                id="login-password"
                 type="password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm rounded-md bg-surface-low border border-outline-variant text-on-surface focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
               />
             </div>
           </div>
@@ -77,26 +94,32 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold transition cursor-pointer"
+            className="w-full min-h-[48px] py-3 px-5 rounded-md bg-primary hover:bg-primary-container disabled:opacity-60 text-on-primary text-sm font-bold shadow-sm transition-colors duration-100 cursor-pointer"
           >
             {loading ? "Memverifikasi..." : "Masuk ke Aplikasi"}
           </button>
 
-          <div className="pt-3 border-t border-slate-200">
-            <p className="text-[11px] text-slate-500 mb-2 font-medium">Akun Demo Cepat (2 Role):</p>
-            <div className="grid grid-cols-2 gap-2">
+          <div className="pt-4 border-t border-outline-variant flex flex-col gap-2.5">
+            <p className="text-xs font-semibold text-on-surface-variant">
+              Akun Demo Cepat (2 Role):
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   setEmail("sales@pos.local");
                   setPassword("sales123");
                 }}
-                className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 text-left transition cursor-pointer"
+                className={`flex items-center gap-2.5 p-3 rounded-md border text-left transition-colors duration-100 cursor-pointer ${
+                  email === "sales@pos.local"
+                    ? "bg-primary-tint border-primary"
+                    : "bg-surface-low border-outline-variant hover:bg-primary-tint/50"
+                }`}
               >
-                <ShoppingBag className="h-4 w-4 text-emerald-600 shrink-0" />
+                <ShoppingBag className="h-4 w-4 text-primary shrink-0" />
                 <div>
-                  <p className="text-xs font-semibold text-slate-800">Sales Officer</p>
-                  <p className="text-[10px] text-slate-500">Kasir POS</p>
+                  <p className="text-xs font-bold text-on-surface">Sales Officer</p>
+                  <p className="text-[11px] text-on-surface-variant">Layar Kasir</p>
                 </div>
               </button>
               <button
@@ -105,12 +128,16 @@ export function LoginPage() {
                   setEmail("admin@pos.local");
                   setPassword("admin123");
                 }}
-                className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50 text-left transition cursor-pointer"
+                className={`flex items-center gap-2.5 p-3 rounded-md border text-left transition-colors duration-100 cursor-pointer ${
+                  email === "admin@pos.local"
+                    ? "bg-primary-tint border-primary"
+                    : "bg-surface-low border-outline-variant hover:bg-primary-tint/50"
+                }`}
               >
-                <ShieldCheck className="h-4 w-4 text-indigo-600 shrink-0" />
+                <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
                 <div>
-                  <p className="text-xs font-semibold text-slate-800">Sys Admin</p>
-                  <p className="text-[10px] text-slate-500">POS + AI Restock</p>
+                  <p className="text-xs font-bold text-on-surface">Sys Admin</p>
+                  <p className="text-[11px] text-on-surface-variant">Dashboard &amp; AI</p>
                 </div>
               </button>
             </div>

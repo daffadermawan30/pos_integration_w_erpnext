@@ -1,5 +1,85 @@
 @import "tailwindcss";
 
+@theme {
+  /* Semantic Brand & Surface Colors (Berkah POS Design System) */
+  --color-primary: #005454;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #0d6e6e;
+  --color-on-primary-container: #ffffff;
+  --color-primary-tint: #e6f4f3;
+  --color-on-primary-tint: #003737;
+
+  --color-secondary: #476363;
+  --color-on-secondary: #ffffff;
+  --color-secondary-container: #cae9e8;
+  --color-on-secondary-container: #183535;
+
+  --color-tertiary: #743c1d;
+  --color-on-tertiary: #ffffff;
+  --color-tertiary-container: #ffede6;
+  --color-on-tertiary-container: #532205;
+
+  --color-background: #f8f7f4;
+  --color-on-background: #181c1c;
+  --color-surface: #f8f7f4;
+  --color-surface-dim: #e4e2dd;
+  --color-surface-lowest: #ffffff;
+  --color-surface-low: #f1f0ec;
+  --color-surface-container: #eae8e3;
+  --color-surface-high: #e2e0da;
+  --color-surface-highest: #d8d6cf;
+  --color-on-surface: #181c1c;
+  --color-surface-variant: #dae5e4;
+  --color-on-surface-variant: #3e4948;
+
+  --color-outline: #6e7979;
+  --color-outline-variant: #c9cecd;
+
+  /* Operational Status Colors */
+  --color-success: #15803d;
+  --color-on-success: #ffffff;
+  --color-success-container: #dcfce7;
+  --color-on-success-container: #14532d;
+
+  --color-warning: #b45309;
+  --color-on-warning: #ffffff;
+  --color-warning-container: #fef3c7;
+  --color-on-warning-container: #78350f;
+
+  --color-info: #0369a1;
+  --color-on-info: #ffffff;
+  --color-info-container: #e0f2fe;
+  --color-on-info-container: #0c4a6e;
+
+  --color-error: #ba1a1a;
+  --color-on-error: #ffffff;
+  --color-error-container: #ffdad6;
+  --color-on-error-container: #93000a;
+
+  /* Typography */
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Red Hat Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Border Radius */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-background);
+    color: var(--color-on-background);
+    font-family: var(--font-sans);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 @media print {
   body * {
     visibility: hidden;
@@ -15,5 +95,6 @@
     width: 80mm;
     box-shadow: none !important;
     border: none !important;
+    margin: 0 !important;
   }
 }

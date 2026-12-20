@@ -7,7 +7,9 @@ import {
 } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell";
 import { getAuthToken, getStoredUser } from "./lib/auth";
+import { CopilotPage } from "./pages/CopilotPage";
 import { LoginPage } from "./pages/LoginPage";
+import { OfflineQueuePage } from "./pages/OfflineQueuePage";
 import { PosPage } from "./pages/PosPage";
 import { RestockPage } from "./pages/RestockPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -66,6 +68,15 @@ const posRoute = createRoute({
   component: PosPage,
 });
 
+const offlineRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/offline",
+  beforeLoad: () => {
+    requireAuth();
+  },
+  component: OfflineQueuePage,
+});
+
 const transactionsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/transactions",
@@ -84,6 +95,15 @@ const restockRoute = createRoute({
   component: RestockPage,
 });
 
+const copilotRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/copilot",
+  beforeLoad: () => {
+    requireSysAdmin();
+  },
+  component: CopilotPage,
+});
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -97,8 +117,10 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
   posRoute,
+  offlineRoute,
   transactionsRoute,
   restockRoute,
+  copilotRoute,
   settingsRoute,
 ]);
 

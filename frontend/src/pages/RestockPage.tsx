@@ -1,27 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  createColumnHelper,
-  flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  useReactTable,
-  type SortingState,
-} from "@tanstack/react-table";
+import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
-  Bot,
-  BrainCircuit,
-  CheckCircle2,
-  PackagePlus,
+  BadgeCheck,
+  FilePlus2,
+  Receipt,
   RefreshCw,
   Search,
-  Send,
+  ShoppingBag,
   Sparkles,
-  TrendingUp,
   Zap,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CartesianGrid,
   Legend,
@@ -33,44 +23,45 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../lib/api";
-import { formatDateTime, formatIDR } from "../lib/format";
-import type { AiChatMessage, ForecastItem, StockStatus } from "../lib/types";
+import { formatDateTime, formatHeaderClock, formatIDR } from "../lib/format";
+import { useLiveClock } from "../lib/hooks";
+import type { ForecastItem, StockStatus } from "../lib/types";
 
-const columnHelper = createColumnHelper<ForecastItem>();
-
-const STATUS_BADGE: Record<StockStatus, string> = {
-  CRITICAL: "bg-red-100 text-red-700 border-red-200",
-  WARNING: "bg-amber-100 text-amber-800 border-amber-200",
-  HEALTHY: "bg-emerald-100 text-emerald-700 border-emerald-200",
-  OVERSTOCK: "bg-sky-100 text-sky-700 border-sky-200",
+const PRIORITY_META: Record<
+  StockStatus,
+  { label: string; badgeClass: string; stockTextClass: string }
+> = {
+  CRITICAL: {
+    label: "Kritis",
+    badgeClass: "bg-error-container text-on-error-container",
+    stockTextClass: "text-error",
+  },
+  WARNING: {
+    label: "Tinggi",
+    badgeClass: "bg-warning-container text-on-warning-container",
+    stockTextClass: "text-warning",
+  },
+  HEALTHY: {
+    label: "Sedang",
+    badgeClass: "bg-primary-tint text-on-primary-tint",
+    stockTextClass: "text-on-surface",
+  },
+  OVERSTOCK: {
+    label: "Overstock",
+    badgeClass: "bg-info-container text-on-info-container",
+    stockTextClass: "text-on-surface",
+  },
 };
-
-const QUICK_PROMPTS = [
-  "Produk apa yang paling rawan habis minggu ini?",
-  "Berapa estimasi biaya modal restock item Critical?",
-  "Saran promo untuk barang yang Overstock?",
-];
 
 export function RestockPage() {
   const queryClient = useQueryClient();
+  const now = useLiveClock();
   const [horizonDays, setHorizonDays] = useState(7);
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [globalFilter, setGlobalFilter] = useState("");
-  const [sorting, setSorting] = useState<SortingState>([]);
+  const [statusFilter, setStatusFilter] = useState<"ALL" | StockStatus>("ALL");
+  const [search, setSearch] = useState("");
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [activeItemCode, setActiveItemCode] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  // State Chat AI Copilot
-  const [chatInput, setChatInput] = useState("");
-  const [chatHistory, setChatHistory] = useState<AiChatMessage[]>([
-    {
-      role: "assistant",
-      content:
-        "Halo! Saya AI Store Copilot (Gemini). Tanyakan tentang prediksi stok, estimasi anggaran restock, atau strategi promo Overstock berdasarkan data ERPNext Anda.",
-    },
-  ]);
-  const [chatProviderNote, setChatProviderNote] = useState<string | null>(null);
 
   const aiConfigQuery = useQuery({
     queryKey: ["ai-config"],
@@ -87,11 +78,31 @@ export function RestockPage() {
     queryFn: api.listMaterialRequests,
   });
 
+  const allItems = forecastQuery.data?.items ?? [];
+
+  // Auto-select critical & warning items on initial load so user sees immediate estimated order value
+  useEffect(() => {
+    if (allItems.length === 0) return;
+    setSelectedCodes((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const initial: Record<string, boolean> = {};
+      for (const item of allItems) {
+        if (
+          (item.status === "CRITICAL" || item.status === "WARNING") &&
+          item.recommended_order_qty > 0
+        ) {
+          initial[item.item_code] = true;
+        }
+      }
+      return initial;
+    });
+  }, [allItems]);
+
   const runForecastMutation = useMutation({
     mutationFn: () => api.runForecast(horizonDays, 1.65),
     onSuccess: (data) => {
       queryClient.setQueryData(["ai-forecast"], data);
-      setNotice(`Forecast AI berhasil diperbarui (WAPE: ${data.overall_wape}%).`);
+      setNotice(`Forecast AI berhasil diperbarui untuk horizon ${horizonDays} hari (WAPE: ${data.overall_wape}%).`);
     },
   });
 
@@ -102,39 +113,13 @@ export function RestockPage() {
       queryClient.invalidateQueries({ queryKey: ["ai-forecast"] });
       if (log) {
         setNotice(
-          `[AUTO-TRIGGER CRITICAL] Draft Material Request ${log.erpnext_mr_name} otomatis dibuat untuk ${log.items.length} SKU kritis!`
+          `[AUTO-TRIGGER CRITICAL] Draft Material Request ${log.erpnext_mr_name} otomatis dibuat untuk ${log.items.length} SKU kritis.`
         );
       } else {
         setNotice(
-          "Auto-Scan selesai: Tidak ada SKU CRITICAL baru yang perlu di-trigger (atau sedang dalam masa cooldown 24 jam / Auto-Trigger nonaktif)."
+          "Auto-Scan selesai: Tidak ada SKU Kritis baru yang perlu di-trigger saat ini."
         );
       }
-    },
-  });
-
-  const briefingMutation = useMutation({
-    mutationFn: api.getAiBriefing,
-  });
-
-  const chatMutation = useMutation({
-    mutationFn: async (question: string) => {
-      const nextHistory: AiChatMessage[] = [...chatHistory, { role: "user", content: question }];
-      setChatHistory(nextHistory);
-      const res = await api.chatCopilot(question, nextHistory.slice(0, -1));
-      return res;
-    },
-    onSuccess: (res) => {
-      setChatHistory((prev) => [...prev, { role: "assistant", content: res.answer }]);
-      setChatProviderNote(res.note);
-    },
-    onError: (err) => {
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: err instanceof Error ? `Maaf, terjadi kendala: ${err.message}` : "Gagal menghubungi AI.",
-        },
-      ]);
     },
   });
 
@@ -154,7 +139,7 @@ export function RestockPage() {
       queryClient.invalidateQueries({ queryKey: ["material-request-logs"] });
       queryClient.invalidateQueries({ queryKey: ["ai-forecast"] });
       setNotice(
-        `Draft Material Request berhasil dikirim ke ERPNext (${log.erpnext_mr_name}) untuk ditinjau bagian Procurement!`
+        `Draft Material Request berhasil dikirim ke ERPNext (${log.erpnext_mr_name}) untuk ditinjau bagian Procurement.`
       );
     },
     onError: (err) => {
@@ -162,21 +147,18 @@ export function RestockPage() {
     },
   });
 
-  const handleChatSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const q = chatInput.trim();
-    if (!q || chatMutation.isPending) return;
-    setChatInput("");
-    chatMutation.mutate(q);
-  };
-
-  const allItems = forecastQuery.data?.items ?? [];
-
   const filteredItems = useMemo(() => {
-    return allItems.filter((item) =>
-      statusFilter === "ALL" ? true : item.status === statusFilter
-    );
-  }, [allItems, statusFilter]);
+    const q = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      if (statusFilter !== "ALL" && item.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        item.item_name.toLowerCase().includes(q) ||
+        item.item_code.toLowerCase().includes(q) ||
+        item.item_group.toLowerCase().includes(q)
+      );
+    });
+  }, [allItems, statusFilter, search]);
 
   const activeItem = useMemo(() => {
     if (activeItemCode) {
@@ -193,135 +175,10 @@ export function RestockPage() {
     [allItems, selectedCodes]
   );
 
-  const toggleSelect = (code: string) => {
-    setSelectedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
-  };
-
-  const selectAllUrgent = () => {
-    const next: Record<string, boolean> = {};
-    for (const item of allItems) {
-      if ((item.status === "CRITICAL" || item.status === "WARNING") && item.recommended_order_qty > 0) {
-        next[item.item_code] = true;
-      }
-    }
-    setSelectedCodes(next);
-  };
-
-  const columns = useMemo(
-    () => [
-      columnHelper.display({
-        id: "select",
-        header: "Pilih",
-        cell: ({ row }) => {
-          const item = row.original;
-          const disabled = item.recommended_order_qty <= 0;
-          return (
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={Boolean(selectedCodes[item.item_code])}
-              onChange={(e) => {
-                e.stopPropagation();
-                toggleSelect(item.item_code);
-              }}
-              className="h-4 w-4 accent-emerald-600 cursor-pointer disabled:opacity-30"
-            />
-          );
-        },
-      }),
-      columnHelper.accessor("item_name", {
-        header: "Produk",
-        cell: ({ row }) => (
-          <div>
-            <p className="text-xs font-semibold text-slate-900">{row.original.item_name}</p>
-            <p className="text-[11px] font-mono text-slate-400">
-              {row.original.item_code} • {row.original.item_group}
-            </p>
-          </div>
-        ),
-      }),
-      columnHelper.accessor("status", {
-        header: "Status",
-        cell: (info) => (
-          <span
-            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-              STATUS_BADGE[info.getValue()]
-            }`}
-          >
-            {info.getValue()}
-          </span>
-        ),
-      }),
-      columnHelper.accessor("actual_qty", {
-        header: "Stok / On-Order",
-        cell: ({ row }) => (
-          <span className="text-xs">
-            <strong>{row.original.actual_qty}</strong>{" "}
-            {row.original.ordered_qty > 0 && (
-              <span className="text-emerald-700 text-[11px]">(+{row.original.ordered_qty} PO/MR)</span>
-            )}
-          </span>
-        ),
-      }),
-      columnHelper.accessor("avg_daily_demand", {
-        header: "Prediksi/Hari",
-        cell: (info) => <span className="text-xs">{info.getValue().toFixed(1)}</span>,
-      }),
-      columnHelper.accessor("days_of_cover", {
-        header: "Days of Cover",
-        cell: ({ row }) => {
-          const doc = row.original.days_of_cover;
-          const urgent = doc < row.original.lead_time_days;
-          return (
-            <span className={`text-xs font-semibold ${urgent ? "text-red-600" : "text-slate-700"}`}>
-              {doc >= 999 ? ">99 hari" : `${doc.toFixed(1)} hari`}
-            </span>
-          );
-        },
-      }),
-      columnHelper.accessor("reorder_point", {
-        header: "ROP / Safety",
-        cell: ({ row }) => (
-          <span className="text-xs text-slate-600">
-            {row.original.reorder_point.toFixed(1)} / {row.original.safety_stock.toFixed(1)}
-          </span>
-        ),
-      }),
-      columnHelper.accessor("recommended_order_qty", {
-        header: "Saran Restock",
-        cell: ({ row }) => (
-          <div>
-            <span
-              className={`text-xs font-bold ${
-                row.original.recommended_order_qty > 0 ? "text-emerald-700" : "text-slate-400"
-              }`}
-            >
-              {row.original.recommended_order_qty > 0
-                ? `${row.original.recommended_order_qty} ${row.original.stock_uom}`
-                : "0"}
-            </span>
-            {row.original.estimated_order_cost > 0 && (
-              <p className="text-[10px] text-slate-400">
-                {formatIDR(row.original.estimated_order_cost)}
-              </p>
-            )}
-          </div>
-        ),
-      }),
-    ],
-    [selectedCodes]
+  const estimatedSelectedTotal = useMemo(
+    () => selectedItems.reduce((sum, item) => sum + item.estimated_order_cost, 0),
+    [selectedItems]
   );
-
-  const table = useReactTable({
-    data: filteredItems,
-    columns,
-    state: { globalFilter, sorting },
-    onGlobalFilterChange: setGlobalFilter,
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-  });
 
   const counts = forecastQuery.data?.counts ?? {
     CRITICAL: 0,
@@ -330,464 +187,505 @@ export function RestockPage() {
     OVERSTOCK: 0,
   };
 
+  const needRestockCount = allItems.filter((i) => i.recommended_order_qty > 0).length;
+  const accuracyPct = forecastQuery.data
+    ? Math.max(0, 100 - forecastQuery.data.overall_wape).toFixed(1).replace(".", ",")
+    : "—";
+
+  const selectableFiltered = filteredItems.filter((i) => i.recommended_order_qty > 0);
+  const allFilteredSelected =
+    selectableFiltered.length > 0 &&
+    selectableFiltered.every((i) => Boolean(selectedCodes[i.item_code]));
+
+  const toggleAllFiltered = () => {
+    const next = { ...selectedCodes };
+    if (allFilteredSelected) {
+      for (const item of selectableFiltered) {
+        delete next[item.item_code];
+      }
+    } else {
+      for (const item of selectableFiltered) {
+        next[item.item_code] = true;
+      }
+    }
+    setSelectedCodes(next);
+  };
+
+  const toggleOne = (code: string) => {
+    setSelectedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
+  };
+
   return (
-    <div className="p-6 space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <BrainCircuit className="h-5 w-5 text-emerald-600" />
-            <h1 className="text-xl font-bold text-slate-900">
-              AI Demand Forecasting, Copilot & Auto-Restock
-            </h1>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Prediksi kebutuhan stok, analisis Gemini AI, dan Auto-Trigger Draft Material Request ke Procurement ERPNext
-          </p>
+    <div className="flex-1 flex flex-col min-w-0">
+      {/* Top Bar (Matches AIRestock.html) */}
+      <header className="sticky top-0 z-10 h-16 bg-surface-lowest border-b border-outline-variant px-6 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-xl font-bold text-on-surface truncate">
+            AI Demand Forecasting &amp; Restock
+          </h1>
+          <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-tint text-on-primary-tint text-xs font-semibold shrink-0">
+            <Sparkles className="h-3.5 w-3.5" />
+            AI Forecast Aktif
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {aiConfigQuery.data && (
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border ${
-                aiConfigQuery.data.auto_restock_enabled
-                  ? "bg-amber-50 border-amber-300 text-amber-800"
-                  : "bg-slate-100 border-slate-300 text-slate-600"
-              }`}
-            >
-              <Zap className="h-3.5 w-3.5" />
-              Auto-Trigger Critical: {aiConfigQuery.data.auto_restock_enabled ? "AKTIF" : "NONAKTIF"}
+        <div className="flex items-center gap-2.5">
+          <div className="hidden xl:block px-3 py-1.5 rounded-md bg-surface-low">
+            <span className="font-mono text-[13px] font-medium text-on-surface tabular-nums">
+              {formatHeaderClock(now)}
             </span>
-          )}
-          <button
-            type="button"
-            onClick={() => autoScanMutation.mutate()}
-            disabled={autoScanMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold cursor-pointer"
+          </div>
+          <Link
+            to="/pos"
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-md bg-primary hover:bg-primary-container text-on-primary text-xs font-semibold shadow-sm transition-colors duration-100"
           >
-            <Zap className="h-3.5 w-3.5" />
-            Auto-Scan Critical
-          </button>
-          <select
-            value={horizonDays}
-            onChange={(e) => setHorizonDays(Number(e.target.value))}
-            className="text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-2"
-          >
-            <option value={7}>Horizon: 7 Hari</option>
-            <option value={14}>Horizon: 14 Hari</option>
-            <option value={30}>Horizon: 30 Hari</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => runForecastMutation.mutate()}
-            disabled={runForecastMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${runForecastMutation.isPending ? "animate-spin" : ""}`} />
-            Jalankan Ulang Forecast
-          </button>
+            <ShoppingBag className="h-4 w-4" />
+            <span>Buka Layar Kasir</span>
+          </Link>
         </div>
-      </div>
+      </header>
 
-      {notice && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-center justify-between">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} className="font-semibold hover:underline cursor-pointer">
-            Tutup
-          </button>
-        </div>
-      )}
+      <main className="p-6 flex flex-col gap-6">
+        {notice && (
+          <div className="rounded-lg bg-primary-tint border border-primary/25 px-4 py-3 text-sm font-medium text-on-primary-tint flex items-center justify-between gap-3">
+            <span>{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-xs font-bold hover:underline cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-white rounded-xl border border-red-200 p-4">
-          <div className="flex items-center justify-between text-red-600">
-            <span className="text-xs font-semibold">CRITICAL (Segera Order)</span>
-            <AlertTriangle className="h-4 w-4" />
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{counts.CRITICAL}</p>
-          <p className="text-[11px] text-slate-500">Days of Cover &lt; Lead Time</p>
-        </div>
-        <div className="bg-white rounded-xl border border-amber-200 p-4">
-          <div className="flex items-center justify-between text-amber-700">
-            <span className="text-xs font-semibold">WARNING (Sentuh ROP)</span>
-            <TrendingUp className="h-4 w-4" />
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{counts.WARNING}</p>
-          <p className="text-[11px] text-slate-500">Perlu dijadwalkan restock</p>
-        </div>
-        <div className="bg-white rounded-xl border border-sky-200 p-4">
-          <div className="flex items-center justify-between text-sky-700">
-            <span className="text-xs font-semibold">OVERSTOCK (&gt;45 Hari)</span>
-            <CheckCircle2 className="h-4 w-4" />
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{counts.OVERSTOCK}</p>
-          <p className="text-[11px] text-slate-500">Sarankan promo di POS</p>
-        </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-emerald-700">
-            <span className="text-xs font-semibold">Akurasi Backtest (WAPE)</span>
-            <BrainCircuit className="h-4 w-4" />
-          </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1">
-            {forecastQuery.data ? `${forecastQuery.data.overall_wape}%` : "—"}
-          </p>
-          <p className="text-[11px] text-slate-500">
-            Sumber: {forecastQuery.data?.data_source ?? "..."}
-          </p>
-        </div>
-      </div>
+        {/* 3 Insight Summary Cards (Exact Match to AIRestock.html) */}
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+          <article className="h-full rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col justify-between gap-2">
+            <header className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-on-surface-variant">
+                Produk Perlu Restock
+              </h2>
+              <AlertTriangle className="h-5 w-5 text-warning" />
+            </header>
+            <div>
+              <p className="text-[32px] leading-[38px] font-bold text-on-surface tabular-nums">
+                {needRestockCount} SKU
+              </p>
+              <p className="text-sm text-error mt-1">
+                {counts.CRITICAL} produk berstatus stok kritis · {counts.WARNING} prioritas tinggi
+              </p>
+            </div>
+          </article>
 
-      {/* Gemini Executive Briefing + AI Store Copilot Chat */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Executive Briefing */}
-        <div className="bg-white rounded-xl border border-indigo-200 p-4 flex flex-col justify-between space-y-3">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-indigo-600" />
-                <h2 className="text-sm font-bold text-slate-900">
-                  AI Executive Briefing (Gemini)
-                </h2>
-              </div>
-              <button
-                type="button"
-                disabled={briefingMutation.isPending}
-                onClick={() => briefingMutation.mutate()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {briefingMutation.isPending ? "Menganalisis..." : "Generate Ringkasan AI"}
-              </button>
+          <article className="h-full rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col justify-between gap-2">
+            <header className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-on-surface-variant">
+                Estimasi Nilai Order
+              </h2>
+              <Receipt className="h-5 w-5 text-primary" />
+            </header>
+            <div>
+              <p className="text-[32px] leading-[38px] font-bold text-on-surface tabular-nums">
+                {formatIDR(estimatedSelectedTotal)}
+              </p>
+              <p className="text-sm text-on-surface-variant mt-1">
+                Untuk {selectedItems.length} item terpilih di bawah
+              </p>
+            </div>
+          </article>
+
+          <article className="h-full rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col justify-between gap-2">
+            <header className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-on-surface-variant">
+                Akurasi Prediksi {horizonDays} Hari
+              </h2>
+              <BadgeCheck className="h-5 w-5 text-success" />
+            </header>
+            <div>
+              <p className="text-[32px] leading-[38px] font-bold text-success tabular-nums">
+                {accuracyPct === "—" ? "—" : `${accuracyPct}%`}
+              </p>
+              <p className="text-sm text-on-surface-variant mt-1">
+                Sumber: {forecastQuery.data?.data_source ?? "ERPNext"} · WAPE{" "}
+                {forecastQuery.data?.overall_wape ?? 0}%
+              </p>
+            </div>
+          </article>
+        </section>
+
+        {/* Action Bar + Selectable Restock Table */}
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-bold text-on-surface">Rekomendasi Restock Cerdas</h2>
+              <p className="text-sm text-on-surface-variant tabular-nums">
+                Menampilkan {filteredItems.length} dari {allItems.length} SKU ·{" "}
+                {selectedItems.length} item terpilih · Estimasi{" "}
+                {formatIDR(estimatedSelectedTotal)} untuk Draft Material Request ERPNext.
+              </p>
             </div>
 
-            {briefingMutation.data ? (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-[10px]">
-                  <span
-                    className={`px-2 py-0.5 rounded-full font-semibold ${
-                      briefingMutation.data.provider === "gemini"
-                        ? "bg-indigo-100 text-indigo-800"
-                        : "bg-slate-100 text-slate-700"
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={horizonDays}
+                onChange={(e) => setHorizonDays(Number(e.target.value))}
+                className="min-h-[44px] px-3 py-2 rounded-md bg-surface-lowest border border-outline-variant text-xs font-semibold text-on-surface"
+              >
+                <option value={7}>Horizon: 7 Hari</option>
+                <option value={14}>Horizon: 14 Hari</option>
+                <option value={30}>Horizon: 30 Hari</option>
+              </select>
+
+              <button
+                type="button"
+                disabled={runForecastMutation.isPending}
+                onClick={() => runForecastMutation.mutate()}
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-md bg-surface-lowest border border-outline-variant hover:bg-surface-low text-on-surface text-xs font-semibold transition-colors duration-100 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${runForecastMutation.isPending ? "animate-spin" : ""}`}
+                />
+                <span>Hitung Ulang</span>
+              </button>
+
+              {aiConfigQuery.data && (
+                <button
+                  type="button"
+                  disabled={autoScanMutation.isPending}
+                  onClick={() => autoScanMutation.mutate()}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-md bg-warning-container text-on-warning-container hover:brightness-95 text-xs font-semibold transition-colors duration-100 cursor-pointer"
+                >
+                  <Zap className="h-4 w-4" />
+                  <span>Auto-Scan Kritis</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={selectedItems.length === 0 || createMrMutation.isPending}
+                onClick={() => createMrMutation.mutate(selectedItems)}
+                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-6 py-3 rounded-md bg-primary hover:bg-primary-container disabled:bg-surface-high disabled:text-on-surface-variant text-on-primary text-sm font-semibold shadow-md transition-colors duration-100 cursor-pointer"
+              >
+                <FilePlus2 className="h-5 w-5" />
+                <span>
+                  {createMrMutation.isPending
+                    ? "Mengirim Draft MR..."
+                    : `Buat Draft Material Request (${selectedItems.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Chips & Search */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: "ALL", label: "Semua" },
+                  { id: "CRITICAL", label: `Kritis (${counts.CRITICAL})` },
+                  { id: "WARNING", label: `Tinggi (${counts.WARNING})` },
+                  { id: "HEALTHY", label: `Sedang (${counts.HEALTHY})` },
+                  { id: "OVERSTOCK", label: `Overstock (${counts.OVERSTOCK})` },
+                ] as const
+              ).map((chip) => {
+                const active = statusFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setStatusFilter(chip.id)}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors duration-100 cursor-pointer ${
+                      active
+                        ? "bg-primary text-on-primary shadow-sm"
+                        : "bg-surface-lowest border border-outline-variant text-on-surface hover:bg-primary-tint"
                     }`}
                   >
-                    {briefingMutation.data.provider === "gemini"
-                      ? `Gemini Live (${briefingMutation.data.model})`
-                      : "Fallback Lokal (Data Aktual)"}
-                  </span>
-                </div>
-                <div className="p-3 rounded-lg bg-indigo-50/50 border border-indigo-100 text-xs text-slate-800 whitespace-pre-line leading-relaxed max-h-60 overflow-auto">
-                  {briefingMutation.data.summary}
-                </div>
-                {briefingMutation.data.note && (
-                  <p className="text-[11px] text-slate-500">{briefingMutation.data.note}</p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 bg-slate-50 p-4 rounded-lg border border-dashed border-slate-200">
-                Klik <strong>Generate Ringkasan AI</strong> untuk mendapatkan analisis prioritas belanja Critical,
-                estimasi anggaran modal restock, dan saran promo barang Overstock langsung dari data ERPNext & forecast terbaru.
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* AI Store Copilot Chat */}
-        <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col h-80">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-emerald-600" />
-              <h2 className="text-sm font-bold text-slate-900">AI Store Copilot (Tanya Data Toko)</h2>
-            </div>
-            <span className="text-[10px] text-slate-500">
-              {aiConfigQuery.data?.gemini_configured
-                ? `Gemini (${aiConfigQuery.data.gemini_model})`
-                : "Grounded Fallback"}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 mb-2">
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={chatMutation.isPending}
-                onClick={() => chatMutation.mutate(q)}
-                className="text-[10px] px-2 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-600 transition cursor-pointer"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 overflow-auto space-y-2 pr-1">
-            {chatHistory.map((m, idx) => (
-              <div
-                key={idx}
-                className={`p-2.5 rounded-lg text-xs whitespace-pre-line leading-relaxed ${
-                  m.role === "user"
-                    ? "bg-slate-900 text-white ml-8"
-                    : "bg-slate-100 text-slate-800 mr-6"
-                }`}
-              >
-                {m.content}
-              </div>
-            ))}
-            {chatMutation.isPending && (
-              <div className="p-2.5 rounded-lg text-xs bg-slate-100 text-slate-500 mr-6 italic">
-                AI Copilot sedang menganalisis data toko...
-              </div>
-            )}
-          </div>
-
-          {chatProviderNote && (
-            <p className="text-[10px] text-slate-400 mt-1 truncate">{chatProviderNote}</p>
-          )}
-
-          <form onSubmit={handleChatSubmit} className="mt-2 flex gap-2">
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Tanya soal stok kritis, omzet POS, atau estimasi biaya restock..."
-              className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            <button
-              type="submit"
-              disabled={!chatInput.trim() || chatMutation.isPending}
-              className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white cursor-pointer"
-            >
-              <Send className="h-3.5 w-3.5" />
-            </button>
-          </form>
-        </div>
-      </div>
-
-      {/* Selected Item Chart & Rationale */}
-      {activeItem && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  Grafik Aktual vs Prediksi AI — {activeItem.item_name}
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  Model: {activeItem.model_used} • WAPE SKU: {activeItem.item_wape}%
-                </p>
-              </div>
-              <span
-                className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
-                  STATUS_BADGE[activeItem.status]
-                }`}
-              >
-                {activeItem.status}
-              </span>
-            </div>
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={activeItem.series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tick={{ fontSize: 10 }} tickFormatter={(v) => String(v).slice(5)} />
-                  <YAxis tick={{ fontSize: 10 }} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: "11px" }} />
-                  <Line
-                    type="monotone"
-                    dataKey="actual"
-                    name="Penjualan Aktual"
-                    stroke="#0f172a"
-                    strokeWidth={2}
-                    dot={{ r: 2 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="predicted"
-                    name="Prediksi AI"
-                    stroke="#10b981"
-                    strokeWidth={2}
-                    strokeDasharray="5 3"
-                    dot={{ r: 2 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col justify-between">
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Analisis & Rekomendasi SKU</h3>
-              <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-3 rounded-lg border border-slate-200">
-                {activeItem.rationale}
-              </p>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="p-2.5 rounded-lg bg-slate-50">
-                  <p className="text-[10px] text-slate-500">Lead Time Supplier</p>
-                  <p className="font-bold">{activeItem.lead_time_days} hari</p>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50">
-                  <p className="text-[10px] text-slate-500">Safety Stock</p>
-                  <p className="font-bold">{activeItem.safety_stock.toFixed(1)} {activeItem.stock_uom}</p>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-50">
-                  <p className="text-[10px] text-slate-500">Reorder Point (ROP)</p>
-                  <p className="font-bold">{activeItem.reorder_point.toFixed(1)} {activeItem.stock_uom}</p>
-                </div>
-                <div className="p-2.5 rounded-lg bg-emerald-50">
-                  <p className="text-[10px] text-emerald-700">Saran Order</p>
-                  <p className="font-bold text-emerald-800">
-                    {activeItem.recommended_order_qty} {activeItem.stock_uom}
-                  </p>
-                </div>
-              </div>
+                    {chip.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {activeItem.recommended_order_qty > 0 && (
-              <button
-                type="button"
-                disabled={createMrMutation.isPending}
-                onClick={() => createMrMutation.mutate([activeItem])}
-                className="mt-4 w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                <PackagePlus className="h-4 w-4" />
-                Ajukan Draft Material Request ({activeItem.recommended_order_qty} {activeItem.stock_uom})
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Action Bar & Forecast Table */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
-        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {(["ALL", "CRITICAL", "WARNING", "HEALTHY", "OVERSTOCK"] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium cursor-pointer ${
-                  statusFilter === st
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {st}
-              </button>
-            ))}
-            <div className="relative ml-1">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+            <div className="relative">
+              <Search className="h-4 w-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={globalFilter}
-                onChange={(e) => setGlobalFilter(e.target.value)}
-                placeholder="Cari SKU..."
-                className="pl-8 pr-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama produk / SKU..."
+                className="min-h-[40px] pl-9 pr-3 py-2 text-sm rounded-md bg-surface-lowest border border-outline-variant text-on-surface focus:outline-none focus:border-primary"
               />
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={selectAllUrgent}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium hover:bg-slate-50 cursor-pointer"
-            >
-              Pilih Semua Critical & Warning
-            </button>
-            <button
-              type="button"
-              disabled={selectedItems.length === 0 || createMrMutation.isPending}
-              onClick={() => createMrMutation.mutate(selectedItems)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-semibold cursor-pointer"
-            >
-              <PackagePlus className="h-3.5 w-3.5" />
-              Kirim Draft Material Request ({selectedItems.length} SKU)
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-              {table.getHeaderGroups().map((hg) => (
-                <tr key={hg.id}>
-                  {hg.headers.map((header) => (
-                    <th
-                      key={header.id}
-                      onClick={header.column.getToggleSortingHandler()}
-                      className="px-4 py-3 font-semibold cursor-pointer select-none"
-                    >
-                      {flexRender(header.column.columnDef.header, header.getContext())}
+          {/* Selectable Restock Table */}
+          <div className="w-full rounded-lg bg-surface-lowest border border-outline-variant overflow-hidden shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-surface-low border-b border-outline-variant">
+                  <tr>
+                    <th className="px-4 py-3.5 w-12">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleAllFiltered}
+                        aria-label="Pilih semua produk"
+                        className="w-5 h-5 rounded accent-primary cursor-pointer"
+                      />
                     </th>
-                  ))}
-                </tr>
-              ))}
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {table.getRowModel().rows.map((row) => {
-                const isActive = activeItem?.item_code === row.original.item_code;
-                return (
-                  <tr
-                    key={row.id}
-                    onClick={() => setActiveItemCode(row.original.item_code)}
-                    className={`cursor-pointer transition ${
-                      isActive ? "bg-emerald-50/70" : "hover:bg-slate-50"
-                    }`}
-                  >
-                    {row.getVisibleCells().map((cell) => (
-                      <td key={cell.id} className="px-4 py-3">
-                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                      </td>
-                    ))}
+                    <th className="px-4 py-3.5 text-xs font-semibold text-on-surface-variant">
+                      Produk
+                    </th>
+                    <th className="px-4 py-3.5 text-xs font-semibold text-on-surface-variant text-right">
+                      Stok Saat Ini
+                    </th>
+                    <th className="px-4 py-3.5 text-xs font-semibold text-on-surface-variant text-right">
+                      Prediksi Permintaan {horizonDays} Hari
+                    </th>
+                    <th className="px-4 py-3.5 text-xs font-semibold text-on-surface-variant text-right">
+                      Saran Order
+                    </th>
+                    <th className="px-4 py-3.5 text-xs font-semibold text-on-surface-variant text-right">
+                      Prioritas
+                    </th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                </thead>
+                <tbody className="divide-y divide-outline-variant">
+                  {filteredItems.map((item) => {
+                    const checked = Boolean(selectedCodes[item.item_code]);
+                    const isActive = activeItem?.item_code === item.item_code;
+                    const meta = PRIORITY_META[item.status];
+                    const disabled = item.recommended_order_qty <= 0;
+                    return (
+                      <tr
+                        key={item.item_code}
+                        aria-selected={checked}
+                        onClick={() => setActiveItemCode(item.item_code)}
+                        className={`cursor-pointer transition-colors duration-100 ${
+                          checked
+                            ? "bg-primary-tint/35"
+                            : isActive
+                            ? "bg-surface-low"
+                            : "hover:bg-surface-low"
+                        }`}
+                      >
+                        <td
+                          className="px-4 py-4"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={disabled}
+                            checked={checked}
+                            onChange={() => toggleOne(item.item_code)}
+                            aria-label={`Pilih ${item.item_name}`}
+                            className="w-5 h-5 rounded accent-primary cursor-pointer disabled:opacity-30"
+                          />
+                        </td>
+                        <td className="px-4 py-4">
+                          <p className="text-[15px] font-semibold text-on-surface">
+                            {item.item_name}
+                          </p>
+                          <p className="font-mono text-xs text-on-surface-variant">
+                            {item.item_code} · {item.item_group}
+                          </p>
+                        </td>
+                        <td
+                          className={`px-4 py-4 text-right text-sm font-semibold tabular-nums ${meta.stockTextClass}`}
+                        >
+                          {item.actual_qty} {item.stock_uom}
+                        </td>
+                        <td className="px-4 py-4 text-right text-sm text-on-surface tabular-nums">
+                          {Math.round(item.forecast_horizon_demand)} {item.stock_uom}
+                        </td>
+                        <td className="px-4 py-4 text-right">
+                          <p className="text-[15px] font-bold text-primary tabular-nums">
+                            {item.recommended_order_qty > 0
+                              ? `${item.recommended_order_qty} ${item.stock_uom}`
+                              : "0"}
+                          </p>
+                          {item.estimated_order_cost > 0 && (
+                            <p className="text-xs text-on-surface-variant tabular-nums">
+                              {formatIDR(item.estimated_order_cost)}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-4 text-right">
+                          <span
+                            className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
 
-      {/* History of Draft Material Requests Sent to ERPNext */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4">
-        <h3 className="text-sm font-bold text-slate-900 mb-3">
-          Riwayat Draft Material Request Terkirim ke ERPNext (Untuk Bagian Procurement)
-        </h3>
-        {(mrLogsQuery.data ?? []).length === 0 ? (
-          <p className="text-xs text-slate-400">
-            Belum ada Draft Material Request dikirim. Pilih item di atas atau lakukan transaksi POS hingga stok kritis untuk memicu Auto-Trigger.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {(mrLogsQuery.data ?? []).map((mr) => (
-              <div
-                key={mr.id}
-                className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs"
-              >
+        {/* Active SKU Forecast Detail Chart & Rationale */}
+        {activeItem && (
+          <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <article className="lg:col-span-2 rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-bold text-emerald-700">{mr.erpnext_mr_name}</span>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        mr.trigger_type === "AUTO_CRITICAL"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-100 text-emerald-800"
-                      }`}
-                    >
-                      {mr.trigger_type === "AUTO_CRITICAL" ? "AUTO-TRIGGER CRITICAL" : "MANUAL 1-KLIK"}
-                    </span>
-                    <span className="text-slate-500">• Target Tiba: {mr.schedule_date}</span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 mt-1">
-                    {mr.items.map((it) => `${it.item_code} (${it.qty} ${it.uom})`).join(", ")}
+                  <h3 className="text-base font-bold text-on-surface">
+                    Grafik Aktual vs Prediksi AI — {activeItem.item_name}
+                  </h3>
+                  <p className="text-xs text-on-surface-variant">
+                    Model: {activeItem.model_used} · WAPE SKU: {activeItem.item_wape}% · Days of
+                    Cover:{" "}
+                    {activeItem.days_of_cover >= 999
+                      ? ">99 hari"
+                      : `${activeItem.days_of_cover.toFixed(1)} hari`}
                   </p>
                 </div>
-                <span className="text-[11px] text-slate-400">{formatDateTime(mr.created_at)}</span>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                    PRIORITY_META[activeItem.status].badgeClass
+                  }`}
+                >
+                  {PRIORITY_META[activeItem.status].label}
+                </span>
               </div>
-            ))}
-          </div>
+
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={activeItem.series}>
+                    <CartesianGrid strokeDasharray="4 4" stroke="#E2E0DA" />
+                    <XAxis
+                      dataKey="date"
+                      tick={{ fontSize: 11, fill: "#3E4948" }}
+                      tickFormatter={(v) => String(v).slice(5)}
+                    />
+                    <YAxis tick={{ fontSize: 11, fill: "#3E4948" }} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: "12px" }} />
+                    <Line
+                      type="monotone"
+                      dataKey="actual"
+                      name="Penjualan Aktual"
+                      stroke="#181C1C"
+                      strokeWidth={2}
+                      dot={{ r: 2.5 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="predicted"
+                      name="Prediksi AI"
+                      stroke="#005454"
+                      strokeWidth={2.5}
+                      strokeDasharray="5 3"
+                      dot={{ r: 2.5 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </article>
+
+            <article className="rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col justify-between gap-4">
+              <div className="flex flex-col gap-3">
+                <h3 className="text-base font-bold text-on-surface">Analisis &amp; Rekomendasi SKU</h3>
+                <p className="text-xs text-on-surface leading-relaxed bg-surface-low p-3.5 rounded-md border border-outline-variant/60">
+                  {activeItem.rationale}
+                </p>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="p-2.5 rounded-md bg-surface-low">
+                    <p className="text-on-surface-variant">Lead Time</p>
+                    <p className="font-bold text-on-surface mt-0.5 tabular-nums">
+                      {activeItem.lead_time_days} hari
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-md bg-surface-low">
+                    <p className="text-on-surface-variant">Safety Stock</p>
+                    <p className="font-bold text-on-surface mt-0.5 tabular-nums">
+                      {activeItem.safety_stock.toFixed(1)} {activeItem.stock_uom}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-md bg-surface-low">
+                    <p className="text-on-surface-variant">Reorder Point</p>
+                    <p className="font-bold text-on-surface mt-0.5 tabular-nums">
+                      {activeItem.reorder_point.toFixed(1)} {activeItem.stock_uom}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-md bg-primary-tint">
+                    <p className="text-on-primary-tint">Saran Order</p>
+                    <p className="font-bold text-primary mt-0.5 tabular-nums">
+                      {activeItem.recommended_order_qty} {activeItem.stock_uom}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {activeItem.recommended_order_qty > 0 && (
+                <button
+                  type="button"
+                  disabled={createMrMutation.isPending}
+                  onClick={() => createMrMutation.mutate([activeItem])}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-primary hover:bg-primary-container text-on-primary text-xs font-semibold shadow-sm transition-colors duration-100 cursor-pointer"
+                >
+                  <FilePlus2 className="h-4 w-4" />
+                  <span>
+                    Ajukan Draft MR ({activeItem.recommended_order_qty} {activeItem.stock_uom})
+                  </span>
+                </button>
+              )}
+            </article>
+          </section>
         )}
-      </div>
+
+        {/* History of Draft Material Requests Sent to ERPNext */}
+        <section className="rounded-lg bg-surface-lowest border border-outline-variant p-5 shadow-sm flex flex-col gap-3">
+          <h3 className="text-base font-bold text-on-surface">
+            Riwayat Draft Material Request Terkirim ke ERPNext
+          </h3>
+          {(mrLogsQuery.data ?? []).length === 0 ? (
+            <p className="text-sm text-on-surface-variant">
+              Belum ada Draft Material Request dikirim. Pilih produk di tabel atas lalu klik{" "}
+              <strong>Buat Draft Material Request</strong>.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {(mrLogsQuery.data ?? []).map((mr) => (
+                <div
+                  key={mr.id}
+                  className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-md bg-surface-low border border-outline-variant/60 text-xs"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-primary">{mr.erpnext_mr_name}</span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                          mr.trigger_type === "AUTO_CRITICAL"
+                            ? "bg-warning-container text-on-warning-container"
+                            : "bg-success-container text-on-success-container"
+                        }`}
+                      >
+                        {mr.trigger_type === "AUTO_CRITICAL"
+                          ? "AUTO-TRIGGER KRITIS"
+                          : "MANUAL 1-KLIK"}
+                      </span>
+                      <span className="text-on-surface-variant">
+                        · Target Tiba: {mr.schedule_date}
+                      </span>
+                    </div>
+                    <p className="text-on-surface-variant mt-1">
+                      {mr.items.map((it) => `${it.item_code} (${it.qty} ${it.uom})`).join(", ")}
+                    </p>
+                  </div>
+                  <span className="font-mono text-on-surface-variant tabular-nums">
+                    {formatDateTime(mr.created_at)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
     </div>
   );
 }
